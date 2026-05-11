@@ -1,0 +1,20 @@
+[package]
+name = "ngram-trainer"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marc Durepos <marc@bemade.org>"]
+description = "Adaptive TUI n-gram typing trainer"
+license = "MIT"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rand = "0.8"
+clap = { version = "4", features = ["derive"] }
+directories = "5"
+anyhow = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
