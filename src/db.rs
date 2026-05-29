@@ -259,13 +259,43 @@ impl Db {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Slowest n-grams by EWMA execution time, for the analytics bar chart.
+    /// Returns (ngram, ewma_execution_ms) descending.
+    pub fn worst_ngrams_exec(&self, limit: usize) -> Result<Vec<(String, f64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT text, ewma_execution_ms FROM ngrams
+             WHERE attempts >= 2 AND ewma_execution_ms IS NOT NULL
+             ORDER BY ewma_execution_ms DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Most error-prone letters (>=5 attempts), for the analytics bar chart.
+    /// Returns (letter, error_rate_percent) descending.
+    pub fn worst_letters_rate(&self, limit: usize) -> Result<Vec<(String, f64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT letter, CAST(errors AS REAL) / attempts * 100.0 AS rate
+             FROM letter_errors WHERE attempts >= 5
+             ORDER BY rate DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn prior_stats(&self) -> Result<PriorStats> {
         let mut s = PriorStats::default();
         s.sessions = self
             .conn
-            .query_row("SELECT COUNT(*) FROM sessions WHERE ended_at IS NOT NULL", [], |r| {
-                r.get::<_, i64>(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE ended_at IS NOT NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
             .unwrap_or(0) as u64;
         let (att, errs): (i64, i64) = self
             .conn
@@ -355,7 +385,11 @@ impl Db {
         })?;
         for row in rows {
             let (l, a, e) = row?;
-            let rate = if a > 0 { e as f64 / a as f64 * 100.0 } else { 0.0 };
+            let rate = if a > 0 {
+                e as f64 / a as f64 * 100.0
+            } else {
+                0.0
+            };
             s.worst_letters.push((l, a, e, rate));
         }
         Ok(s)

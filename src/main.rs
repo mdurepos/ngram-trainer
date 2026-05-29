@@ -1,5 +1,6 @@
 mod corpus;
 mod db;
+mod export;
 mod scheduler;
 mod session;
 mod stats;
@@ -27,6 +28,10 @@ struct Cli {
     #[arg(long)]
     stats: bool,
 
+    /// Dump raw data to stdout for analysis: "csv" or "json"
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    export: Option<export::Format>,
+
     /// Wipe all stats and reseed corpus
     #[arg(long)]
     reset: bool,
@@ -51,6 +56,10 @@ fn main() -> Result<()> {
         return stats::report(&db);
     }
 
+    if let Some(format) = cli.export {
+        return export::export(&db, format);
+    }
+
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
@@ -71,6 +80,7 @@ fn main() -> Result<()> {
 enum StartAction {
     Start,
     Log,
+    Analytics,
     Quit,
 }
 
@@ -86,6 +96,15 @@ fn run_loop<B: ratatui::backend::Backend>(
             StartAction::Log => {
                 let rows = db.session_log(50)?;
                 if log_screen(terminal, &rows)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            StartAction::Analytics => {
+                let rows = db.session_log(50)?;
+                let worst_ngrams = db.worst_ngrams_exec(10)?;
+                let worst_letters = db.worst_letters_rate(10)?;
+                if analytics_screen(terminal, &rows, &worst_ngrams, &worst_letters)? {
                     return Ok(());
                 }
                 continue;
@@ -123,7 +142,9 @@ fn start_screen<B: ratatui::backend::Backend>(
         if !event::poll(Duration::from_millis(50))? {
             continue;
         }
-        let Event::Key(k) = event::read()? else { continue };
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
         if k.kind != KeyEventKind::Press {
             continue;
         }
@@ -134,6 +155,7 @@ fn start_screen<B: ratatui::backend::Backend>(
             KeyCode::Esc | KeyCode::Char('q') => return Ok(StartAction::Quit),
             KeyCode::Enter | KeyCode::Char(' ') => return Ok(StartAction::Start),
             KeyCode::Char('l') | KeyCode::Char('L') => return Ok(StartAction::Log),
+            KeyCode::Char('a') | KeyCode::Char('A') => return Ok(StartAction::Analytics),
             _ => {}
         }
     }
@@ -149,7 +171,37 @@ fn log_screen<B: ratatui::backend::Backend>(
         if !event::poll(Duration::from_millis(50))? {
             continue;
         }
-        let Event::Key(k) = event::read()? else { continue };
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        if k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c')) {
+            return Ok(true);
+        }
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => return Ok(true),
+            _ => return Ok(false),
+        }
+    }
+}
+
+/// Returns true if user wants to quit; false if they want back to start.
+fn analytics_screen<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+    rows: &[db::SessionLogRow],
+    worst_ngrams: &[(String, f64)],
+    worst_letters: &[(String, f64)],
+) -> Result<bool> {
+    loop {
+        terminal.draw(|f| ui::draw_analytics(f, rows, worst_ngrams, worst_letters))?;
+        if !event::poll(Duration::from_millis(50))? {
+            continue;
+        }
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
         if k.kind != KeyEventKind::Press {
             continue;
         }
