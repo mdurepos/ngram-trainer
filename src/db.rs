@@ -187,6 +187,19 @@ impl Db {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionLogRow {
+    #[allow(dead_code)]
+    pub id: i64,
+    pub started_at_ms: i64,
+    pub duration_s: f64,
+    pub count: u64,
+    pub errors: u64,
+    pub avg_activation_ms: Option<f64>,
+    pub avg_execution_ms: Option<f64>,
+    pub wpm: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PriorStats {
     pub sessions: u64,
@@ -202,6 +215,50 @@ pub struct PriorStats {
 }
 
 impl Db {
+    pub fn session_log(&self, limit: usize) -> Result<Vec<SessionLogRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.started_at, COALESCE(s.ended_at, s.started_at), s.count,
+                    (SELECT COALESCE(SUM(errors),0) FROM attempts a WHERE a.session_id = s.id),
+                    (SELECT AVG(activation_ms) FROM attempts a
+                       WHERE a.session_id = s.id AND a.activation_ms IS NOT NULL),
+                    (SELECT AVG(execution_ms) FROM attempts a
+                       WHERE a.session_id = s.id AND a.execution_ms > 0),
+                    (SELECT COALESCE(SUM(length(ngram)),0) FROM attempts a
+                       WHERE a.session_id = s.id AND a.execution_ms > 0)
+             FROM sessions s
+             WHERE s.ended_at IS NOT NULL AND s.count > 0
+             ORDER BY s.started_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            let id: i64 = r.get(0)?;
+            let start: i64 = r.get(1)?;
+            let end: i64 = r.get(2)?;
+            let count: i64 = r.get(3)?;
+            let errors: i64 = r.get(4)?;
+            let avg_act: Option<f64> = r.get(5)?;
+            let avg_exec: Option<f64> = r.get(6)?;
+            let chars: i64 = r.get(7)?;
+            let duration_s = ((end - start) as f64 / 1000.0).max(0.0);
+            let wpm = if duration_s > 0.5 && chars > 0 {
+                Some((chars as f64 / 5.0) / (duration_s / 60.0))
+            } else {
+                None
+            };
+            Ok(SessionLogRow {
+                id,
+                started_at_ms: start,
+                duration_s,
+                count: count as u64,
+                errors: errors as u64,
+                avg_activation_ms: avg_act,
+                avg_execution_ms: avg_exec,
+                wpm,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn prior_stats(&self) -> Result<PriorStats> {
         let mut s = PriorStats::default();
         s.sessions = self

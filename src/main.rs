@@ -68,31 +68,47 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+enum StartAction {
+    Start,
+    Log,
+    Quit,
+}
+
 fn run_loop<B: ratatui::backend::Backend>(
     db: &db::Db,
     count: usize,
     terminal: &mut ratatui::Terminal<B>,
 ) -> Result<()> {
-    // Initial start screen
-    let prior = db.prior_stats()?;
-    if !start_screen(terminal, &prior, count)? {
-        return Ok(());
-    }
     loop {
-        let pool = db.load_stats()?;
-        let scheduler = scheduler::Scheduler::new(pool);
-        let session_id = db.start_session()?;
-        let runner = session::SessionRunner {
-            db,
-            session_id,
-            scheduler,
-            target: count,
-            warmup: 2,
-        };
-        let summary = runner.run(terminal)?;
-        match session::post_session(terminal, &summary)? {
-            session::PostAction::Again => continue,
-            session::PostAction::Quit => return Ok(()),
+        let prior = db.prior_stats()?;
+        match start_screen(terminal, &prior, count)? {
+            StartAction::Quit => return Ok(()),
+            StartAction::Log => {
+                let rows = db.session_log(50)?;
+                if log_screen(terminal, &rows)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            StartAction::Start => {}
+        }
+        // Run sessions until user picks Quit on post-screen.
+        loop {
+            let pool = db.load_stats()?;
+            let scheduler = scheduler::Scheduler::new(pool);
+            let session_id = db.start_session()?;
+            let runner = session::SessionRunner {
+                db,
+                session_id,
+                scheduler,
+                target: count,
+                warmup: 2,
+            };
+            let summary = runner.run(terminal)?;
+            match session::post_session(terminal, &summary)? {
+                session::PostAction::Again => continue,
+                session::PostAction::Quit => break,
+            }
         }
     }
 }
@@ -101,7 +117,7 @@ fn start_screen<B: ratatui::backend::Backend>(
     terminal: &mut ratatui::Terminal<B>,
     prior: &db::PriorStats,
     target: usize,
-) -> Result<bool> {
+) -> Result<StartAction> {
     loop {
         terminal.draw(|f| ui::draw_start(f, prior, target))?;
         if !event::poll(Duration::from_millis(50))? {
@@ -112,12 +128,37 @@ fn start_screen<B: ratatui::backend::Backend>(
             continue;
         }
         if k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c')) {
-            return Ok(false);
+            return Ok(StartAction::Quit);
         }
         match k.code {
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(false),
-            KeyCode::Enter | KeyCode::Char(' ') => return Ok(true),
+            KeyCode::Esc | KeyCode::Char('q') => return Ok(StartAction::Quit),
+            KeyCode::Enter | KeyCode::Char(' ') => return Ok(StartAction::Start),
+            KeyCode::Char('l') | KeyCode::Char('L') => return Ok(StartAction::Log),
             _ => {}
+        }
+    }
+}
+
+/// Returns true if user wants to quit; false if they want back to start.
+fn log_screen<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+    rows: &[db::SessionLogRow],
+) -> Result<bool> {
+    loop {
+        terminal.draw(|f| ui::draw_log(f, rows))?;
+        if !event::poll(Duration::from_millis(50))? {
+            continue;
+        }
+        let Event::Key(k) = event::read()? else { continue };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        if k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c')) {
+            return Ok(true);
+        }
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => return Ok(true),
+            _ => return Ok(false),
         }
     }
 }

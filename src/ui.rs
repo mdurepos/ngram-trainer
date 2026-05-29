@@ -1,6 +1,7 @@
 //! Ratatui rendering.
 
-use crate::db::PriorStats;
+use crate::db::{PriorStats, SessionLogRow};
+use chrono::{DateTime, Local};
 use crate::session::{LiveState, SessionSummary};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -254,6 +255,11 @@ pub fn draw_start(f: &mut Frame, p: &PriorStats, target: usize) {
         ),
         Span::raw(" start    "),
         Span::styled(
+            "[l]",
+            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" session log    "),
+        Span::styled(
             "[q/esc]",
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ),
@@ -261,6 +267,81 @@ pub fn draw_start(f: &mut Frame, p: &PriorStats, target: usize) {
     ]))
     .block(Block::default().borders(Borders::ALL));
     f.render_widget(prompt, chunks[3]);
+}
+
+pub fn draw_log(f: &mut Frame, rows: &[SessionLogRow]) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(3),
+        ])
+        .split(f.area());
+
+    let title = Paragraph::new(Line::from(Span::styled(
+        format!(" session log  ({} most-recent) ", rows.len()),
+        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )))
+    .block(Block::default().borders(Borders::ALL));
+    f.render_widget(title, chunks[0]);
+
+    let mut lines: Vec<Line> = Vec::with_capacity(rows.len() + 2);
+    lines.push(Line::from(Span::styled(
+        format!(
+            "{:<17} {:>6} {:>7} {:>7} {:>6} {:>9} {:>9}",
+            "when", "ngrams", "time", "wpm", "err", "avg act", "avg exec"
+        ),
+        Style::default().fg(Color::Gray).add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from("-".repeat(72)));
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "(no completed sessions yet)",
+            Style::default().fg(Color::DarkGray),
+        )));
+    } else {
+        for r in rows {
+            let dt = DateTime::<Local>::from(
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(r.started_at_ms as u64),
+            );
+            let when = dt.format("%Y-%m-%d %H:%M").to_string();
+            let dur = format!("{:.0}s", r.duration_s);
+            let wpm = r
+                .wpm
+                .map(|v| format!("{:.0}", v))
+                .unwrap_or_else(|| "-".into());
+            let act = r
+                .avg_activation_ms
+                .map(|v| format!("{:.0}ms", v))
+                .unwrap_or_else(|| "-".into());
+            let exec = r
+                .avg_execution_ms
+                .map(|v| format!("{:.0}ms", v))
+                .unwrap_or_else(|| "-".into());
+            lines.push(Line::from(format!(
+                "{:<17} {:>6} {:>7} {:>7} {:>6} {:>9} {:>9}",
+                when, r.count, dur, wpm, r.errors, act, exec
+            )));
+        }
+    }
+    let body = Paragraph::new(lines).block(Block::default().borders(Borders::ALL));
+    f.render_widget(body, chunks[1]);
+
+    let prompt = Paragraph::new(Line::from(vec![
+        Span::styled(
+            "[any key]",
+            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" back to start    "),
+        Span::styled(
+            "[q/esc]",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" quit"),
+    ]))
+    .block(Block::default().borders(Borders::ALL));
+    f.render_widget(prompt, chunks[2]);
 }
 
 fn fmt_ms(v: Option<f64>) -> String {
